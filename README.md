@@ -209,7 +209,7 @@ that every bundled font is real TrueType.
 
 ## Known limits in 0.3.1
 
-- 0.3.1 was verified on a physical phone (RisingOS 9 / Android 15) with the `unslop` and
+- 0.3.1 was verified on a physical phone (RisingOS 9 / Android 17) with the `unslop` and
   `superpowers` skill packs installed and working; a full TalkBack and keyboard pass is
   still open.
 - Update builds must be signed with the same maintainer-held release keystore; losing it
