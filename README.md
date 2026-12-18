@@ -102,8 +102,7 @@ Needs JDK 21 and an Android SDK with platform 35. Point Gradle at the SDK with
 
 Toolchain: Gradle 8.10.2, AGP 8.7.3, Kotlin 2.0.21, Compose BOM 2024.12.01, OkHttp 4.12.0,
 kotlinx.serialization 1.7.3, DataStore 1.1.1, DocumentFile 1.0.1. minSdk 26,
-target/compile 35. CI runs tests, lint and `assembleDebug` on pushes and pull requests
-(`.github/workflows/ci.yml`).
+target/compile 35.
 
 ### Release signing
 
