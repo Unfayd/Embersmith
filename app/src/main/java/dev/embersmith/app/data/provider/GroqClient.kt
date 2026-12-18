@@ -1,0 +1,170 @@
+package dev.embersmith.app.data.provider
+
+import dev.embersmith.app.data.keys.StoredCredential
+import dev.embersmith.app.data.model.ChatRequest
+import dev.embersmith.app.data.model.ModelCatalog
+import dev.embersmith.app.data.model.ProviderId
+import dev.embersmith.app.data.model.TokenUsage
+import dev.embersmith.app.data.net.Http
+import dev.embersmith.app.data.net.JSON_MEDIA
+import dev.embersmith.app.data.net.ProviderErrorKind
+import dev.embersmith.app.data.net.ProviderException
+import dev.embersmith.app.data.net.ProviderHttp
+import dev.embersmith.app.data.net.USER_AGENT
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.addJsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+
+/*
+ * Groq integration note.
+ *
+ * - Base URL: https://api.groq.com/openai/v1
+ * - Streaming: POST /chat/completions with `Authorization: Bearer <key>` and
+ *   `Accept: text/event-stream`; request is the OpenAI chat-completions body with
+ *   `stream: true` and `stream_options.include_usage: true`.
+ * - Models: GET /models with Bearer auth returns `data[].id`; Groq answers 401 without a
+ *   valid key, so validation uses this endpoint and spends no tokens.
+ * - Fallback validation: probeBody() is a one-token non-streamed completion, kept for the
+ *   case where /models ever stops rejecting bad keys.
+ * - Streaming failures can arrive as an `error` object on an HTTP 200 SSE stream; delta()
+ *   surfaces them as ProviderException(BadResponse).
+ */
+
+private const val BASE = "https://api.groq.com/openai/v1"
+private const val FALLBACK_PROBE_MODEL = "openai/gpt-oss-20b"
+
+internal object GroqCodec {
+
+    fun body(request: ChatRequest): String = openAiBody(request, includeUsage = true).toString()
+
+    /** Minimal completion that can prove a key if /models ever stops rejecting bad ones. */
+    fun probeBody(): String = buildJsonObject {
+        put("model", probeModel())
+        putJsonArray("messages") {
+            addJsonObject {
+                put("role", "user")
+                put("content", "ping")
+            }
+        }
+        put("max_tokens", 1)
+        put("stream", false)
+    }.toString()
+
+    private fun probeModel(): String =
+        ModelCatalog.byProvider[ProviderId.Groq]?.firstOrNull()?.id ?: FALLBACK_PROBE_MODEL
+
+    fun delta(payload: String): String? {
+        if (payload == "[DONE]") return null
+        val obj = Http.json.parseToJsonElement(payload).jsonObject
+        errorMessage(obj)?.let { throw ProviderException(ProviderErrorKind.BadResponse, it) }
+        val content = obj["choices"]
+            ?.let { it as? JsonArray }
+            ?.firstOrNull()
+            ?.let { it as? JsonObject }
+            ?.get("delta")
+            ?.let { it as? JsonObject }
+            ?.get("content")
+            ?.let { it as? JsonPrimitive }
+            ?.contentOrNull
+        return content?.ifEmpty { null }
+    }
+
+    fun usage(payload: String): TokenUsage? {
+        if (payload == "[DONE]") return null
+        val obj = runCatching { Http.json.parseToJsonElement(payload).jsonObject }.getOrNull()
+            ?: return null
+        val usage = obj["usage"] as? JsonObject ?: return null
+        val input = (usage["prompt_tokens"] as? JsonPrimitive)?.intOrNull
+        val output = (usage["completion_tokens"] as? JsonPrimitive)?.intOrNull
+        return if (input == null && output == null) null else TokenUsage(input, output)
+    }
+
+    fun modelIds(json: String): List<String> {
+        val root = runCatching { Http.json.parseToJsonElement(json).jsonObject }.getOrNull()
+            ?: return emptyList()
+        val data = root["data"] as? JsonArray ?: return emptyList()
+        return data.mapNotNull { element ->
+            val model = element as? JsonObject ?: return@mapNotNull null
+            val id = (model["id"] as? JsonPrimitive)?.contentOrNull ?: return@mapNotNull null
+            val active = (model["active"] as? JsonPrimitive)?.booleanOrNull
+            if (active == false) return@mapNotNull null
+            id.takeIf { looksLikeChatModel(it) }
+        }.distinct()
+    }
+
+    private fun looksLikeChatModel(id: String): Boolean {
+        val lower = id.lowercase()
+        val notChat = listOf(
+            "embed", "rerank", "whisper", "tts", "text-to-speech", "speech",
+            "audio", "moderation", "safety", "guard", "safeguard", "transcribe",
+            "vision-encoder", "clip",
+        ).any { it in lower }
+        return !notChat
+    }
+
+    private fun errorMessage(obj: JsonObject): String? {
+        val error = obj["error"]?.takeIf { it !is JsonNull } ?: return null
+        val message = when (error) {
+            is JsonObject -> (error["message"] as? JsonPrimitive)?.contentOrNull
+                ?: (error["code"] as? JsonPrimitive)?.contentOrNull
+            is JsonPrimitive -> error.contentOrNull
+            else -> null
+        }
+        return message?.take(140) ?: "Groq returned an error"
+    }
+}
+
+class GroqClient(private val http: ProviderHttp = ProviderHttp()) : LlmClient {
+
+    override val provider: ProviderId = ProviderId.Groq
+
+    override fun stream(credential: StoredCredential, request: ChatRequest): Flow<LlmChunk> = flow {
+        val httpRequest = Request.Builder()
+            .url("$BASE/chat/completions")
+            .header("Authorization", "Bearer ${credential.key}")
+            .header("Accept", "text/event-stream")
+            .header("User-Agent", USER_AGENT)
+            .post(GroqCodec.body(request).toRequestBody(JSON_MEDIA))
+            .build()
+        http.stream(httpRequest).collect { payload ->
+            GroqCodec.delta(payload)?.let { emit(LlmChunk.Text(it)) }
+            GroqCodec.usage(payload)?.let { emit(LlmChunk.Usage(it)) }
+        }
+    }
+
+    override suspend fun validate(credential: StoredCredential) {
+        // Groq's /models requires a valid key (401 otherwise) and costs no tokens, so it is
+        // enough to prove the key. If that ever changes, use GroqCodec.probeBody() instead.
+        http.check(
+            Request.Builder()
+                .url("$BASE/models")
+                .header("Authorization", "Bearer ${credential.key}")
+                .header("User-Agent", USER_AGENT)
+                .get()
+                .build(),
+        )
+    }
+
+    override suspend fun listModels(credential: StoredCredential): List<String> {
+        val request = Request.Builder()
+            .url("$BASE/models")
+            .header("Authorization", "Bearer ${credential.key}")
+            .header("User-Agent", USER_AGENT)
+            .get()
+            .build()
+        return GroqCodec.modelIds(http.body(request))
+    }
+}
