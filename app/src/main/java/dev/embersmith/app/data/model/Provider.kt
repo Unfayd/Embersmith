@@ -57,6 +57,9 @@ enum class ProviderId(
     ),
 }
 
+/** What a provider says about the account behind a key, when it says anything. */
+enum class ProviderTier { Free, Paid }
+
 /** A model a provider serves, addressed by its API id. */
 @Serializable
 data class ModelRef(
@@ -89,14 +92,17 @@ object ModelCatalog {
         ),
         ProviderId.Nvidia to listOf(
             ModelRef(ProviderId.Nvidia, "nvidia/nemotron-3.5-lightning-30b-a3b", "nemotron-3.5-lightning"),
+            ModelRef(ProviderId.Nvidia, "moonshotai/kimi-k3.1-pro", "kimi-k3.1-pro", vision = true),
             ModelRef(ProviderId.Nvidia, "z-ai/glm-5.3-flash", "glm-5.3-flash"),
             ModelRef(ProviderId.Nvidia, "nvidia/nemotron-3-ultra-550b-a55b", "nemotron-3-ultra"),
         ),
         ProviderId.OpenRouter to listOf(
             ModelRef(ProviderId.OpenRouter, "openai/gpt-4o-mini", "gpt-4o-mini", vision = true),
-            ModelRef(ProviderId.OpenRouter, "google/gemini-2.5-flash", "gemini-2.5-flash", vision = true),
-            ModelRef(ProviderId.OpenRouter, "qwen/qwen2.5-coder-32b-instruct", "qwen2.5-coder-32b"),
+            ModelRef(ProviderId.OpenRouter, "google/gemini-4-neon", "gemini-4-neon", vision = true),
+            ModelRef(ProviderId.OpenRouter, "qwen/qwen4-max", "qwen4-max", vision = true),
             ModelRef(ProviderId.OpenRouter, "meta-llama/llama-3.3-70b-instruct", "llama-3.3-70b"),
+            ModelRef(ProviderId.OpenRouter, "nvidia/nemotron-3.5-lightning:free", "nemotron-3.5-lightning (free)"),
+            ModelRef(ProviderId.OpenRouter, "google/gemma-4-31b-it:free", "gemma-4-31b (free)", vision = true),
         ),
         ProviderId.Groq to listOf(
             ModelRef(ProviderId.Groq, "llama-3.3-70b-versatile", "llama-3.3-70b"),
@@ -133,6 +139,7 @@ object ModelCatalog {
         find(provider, id)?.let { return it.label }
         return when (provider) {
             ProviderId.Cloudflare -> id.removePrefix("@cf/")
+            ProviderId.Nvidia -> id.substringAfter('/')
             else -> id
         }
     }
@@ -144,7 +151,7 @@ object ModelCatalog {
         return when (provider) {
             ProviderId.Gemini -> true
             ProviderId.Cloudflare -> listOf("llava", "vision", "-vl-", "vision-").any { it in lower }
-            ProviderId.Nvidia -> listOf("vision", "-vl-", "neva", "llama-4").any { it in lower }
+            ProviderId.Nvidia -> listOf("vision", "-vl-", "neva", "llama-4", "kimi").any { it in lower }
             ProviderId.OpenRouter -> listOf(
                 "vision", "-vl-", "gpt-4o", "gemini", "claude", "llama-4", "pixtral",
             ).any { it in lower }

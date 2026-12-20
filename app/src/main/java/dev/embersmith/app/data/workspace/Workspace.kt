@@ -64,6 +64,9 @@ interface WorkspaceRepository {
 
     suspend fun createDirectory(path: String): Boolean = false
 
+    /** Creates an empty text file; the extension decides the MIME type. */
+    suspend fun createFile(path: String): Boolean = write(path, "")
+
     /** Raw bytes for image tools; implementations cap the size. */
     suspend fun readBytes(path: String): ByteArray? = null
 }
@@ -401,19 +404,7 @@ class SafWorkspaceRepository(context: Context) : WorkspaceRepository {
         return parent?.createFile(mimeFor(name), name)
     }
 
-    private fun mimeFor(name: String): String = when (name.substringAfterLast('.', "").lowercase()) {
-        "kt", "kts" -> "text/x-kotlin"
-        "java" -> "text/x-java"
-        "xml" -> "text/xml"
-        "json" -> "application/json"
-        "gradle" -> "text/plain"
-        "md" -> "text/markdown"
-        "yml", "yaml" -> "text/yaml"
-        "png" -> "image/png"
-        "jpg", "jpeg" -> "image/jpeg"
-        "webp" -> "image/webp"
-        else -> "text/plain"
-    }
+    private fun mimeFor(name: String): String = WorkspaceTypes.mimeFor(name)
 
     /**
      * A bounded recursive listing. Build directories, caches and non-image binaries are
@@ -428,7 +419,7 @@ class SafWorkspaceRepository(context: Context) : WorkspaceRepository {
         dirs: MutableMap<String, DocumentFile>,
         depth: Int,
     ) {
-        if (depth > 14 || out.size >= MAX_FILES) return
+        if (depth > 24 || out.size >= MAX_FILES) return
         val children = runCatching { dir.listFiles() }.getOrNull().orEmpty()
             .sortedBy { it.name.orEmpty().lowercase() }
         for (child in children) {
@@ -454,7 +445,7 @@ class SafWorkspaceRepository(context: Context) : WorkspaceRepository {
     companion object {
         private const val KEY_TREE = "tree_uri"
         private const val KEY_DIR = "directory"
-        private const val MAX_FILES = 2000
+        private const val MAX_FILES = 10_000
         private const val MAX_FILE_BYTES = 256 * 1024L
         private const val MAX_IMAGE_BYTES = 8 * 1024 * 1024L
 

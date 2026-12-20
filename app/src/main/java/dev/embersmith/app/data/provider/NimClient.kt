@@ -31,7 +31,19 @@ private const val BASE = "https://integrate.api.nvidia.com/v1"
 /** NVIDIA NIM speaks the OpenAI chat-completions dialect. */
 internal object NimCodec {
 
-    fun body(request: ChatRequest): String = openAiBody(request, includeUsage = true).toString()
+    /**
+     * Kimi models on NIM are long-context reasoners: a slightly warmer sample and a much
+     * larger output budget keep them from truncating a multi-file answer.
+     */
+    fun body(request: ChatRequest): String {
+        val id = request.model.id.lowercase()
+        val kimi = "kimi" in id || "moonshot" in id
+        return if (kimi) {
+            openAiBody(request, includeUsage = true, temperature = 0.6, topP = 0.95, maxTokens = 16384).toString()
+        } else {
+            openAiBody(request, includeUsage = true).toString()
+        }
+    }
 
     /** One-token request used to prove a key before it is stored. */
     fun probeBody(): String = buildJsonObject {
@@ -50,16 +62,19 @@ internal object NimCodec {
         if (payload == "[DONE]") return null
         val obj = Http.json.parseToJsonElement(payload).jsonObject
         errorMessage(obj)?.let { throw ProviderException(ProviderErrorKind.BadResponse, it) }
-        val content = obj["choices"]
+        val delta = obj["choices"]
             ?.jsonArray
             ?.firstOrNull()
             ?.jsonObject
             ?.get("delta")
             ?.jsonObject
-            ?.get("content")
-            ?.jsonPrimitive
-            ?.contentOrNull
-        return content?.ifEmpty { null }
+        val content = delta?.get("content")?.jsonPrimitive?.contentOrNull
+        if (!content.isNullOrEmpty()) return content
+        // Reasoning models stream their thinking first; showing it keeps the reply alive
+        // instead of looking frozen until the first answer token.
+        val reasoning = delta?.get("reasoning_content")?.jsonPrimitive?.contentOrNull
+            ?: delta?.get("reasoning")?.jsonPrimitive?.contentOrNull
+        return reasoning?.ifEmpty { null }
     }
 
     fun usage(payload: String): TokenUsage? {

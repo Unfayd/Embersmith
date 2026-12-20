@@ -100,6 +100,36 @@ class NimCodecTest {
     }
 
     @Test
+    fun `kimi gets a larger budget and warmer sampling`() {
+        val kimi = ModelRef(ProviderId.Nvidia, "moonshotai/kimi-k3.1-pro", "kimi-k3.1-pro", vision = true)
+        val body = Json.parseToJsonElement(NimCodec.body(request.copy(model = kimi))).jsonObject
+        assertEquals("0.6", body["temperature"]!!.jsonPrimitive.content)
+        assertEquals("0.95", body["top_p"]!!.jsonPrimitive.content)
+        assertEquals("16384", body["max_tokens"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `other models keep the default sampling`() {
+        val body = Json.parseToJsonElement(NimCodec.body(request)).jsonObject
+        assertEquals("0.4", body["temperature"]!!.jsonPrimitive.content)
+        assertEquals("8192", body["max_tokens"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `reasoning streams when there is no content`() {
+        assertEquals(
+            "Thinking",
+            NimCodec.delta("""{"choices":[{"delta":{"reasoning_content":"Thinking"}}]}"""),
+        )
+        assertEquals(
+            "Answer",
+            NimCodec.delta(
+                """{"choices":[{"delta":{"reasoning_content":"Thinking","content":"Answer"}}]}""",
+            ),
+        )
+    }
+
+    @Test
     fun `model list drops non chat models`() {
         val json = """
             {"data":[

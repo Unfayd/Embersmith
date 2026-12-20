@@ -7,7 +7,7 @@ An Android app where you talk to a coding agent from your phone, using your own 
 Built with Kotlin and Jetpack Compose, with no backend of ours: your keys stay on your device
 and requests go straight to the provider you pick.
 
-**Version 0.3.1** — five providers, an in-app working-directory file manager, multi-file model
+**Version 0.3.2** — five providers, an in-app working-directory file manager, multi-file model
 tools for files and images, installable `SKILL.md` skills with `@` mentions, and configurable
 EmberAgents that can receive delegated missions. Includes the 0.2 chat polish, sessions, model
 refresh and reviewable unified diffs. Previously released as Anvil; the package, tool protocol
@@ -46,24 +46,28 @@ of ours.
 - **Models and providers** — Google AI Studio (Gemini), Cloudflare Workers AI, NVIDIA NIM,
   OpenRouter and Groq, called directly from the phone. Tap the model rail under the title (or the model row
   in Settings) to open the grouped switcher: quota notes per provider, active marker, and
-  refresh from the saved key. Refreshed lists are cached in `filesDir/models.json`. Gemini
-  and NIM trust the provider's list over the pinned catalog so retired ids drop out;
-  Workers AI keeps curated ids plus filtered remote chat models. The switcher is also where
-  "Switch model" from an error card lands.
+  refresh from the saved key. Search models by name, expand "Show Every Model" or one
+  provider at a time, and recognise families by their brand mark. Refreshed lists are cached
+  in `filesDir/models.json`. Gemini and NIM trust the provider's list over the pinned catalog
+  so retired ids drop out; Workers AI keeps curated ids plus filtered remote chat models.
+  A free-tier OpenRouter key lists only `:free` models and is labelled "free" in Settings.
+  The switcher is also where "Switch model" from an error card lands.
 - **Keys** — added from Settings → Providers → Add key. The key is verified against the
   provider before saving, encrypted with AES-256-GCM under a non-exportable Android Keystore
   key, and never logged or backed up. Cloudflare also needs the account ID.
 - **Workspace file manager** — choose a device folder with Android's picker or use private
   Embersmith storage with no storage permission. Browse into any subfolder to make it the working
   directory, go back to its parent or the picked root, search recursively, and create new
-  folders. The current directory and tree URI are restored on later launches. Attach up to
+  folders or files of any type. The current directory and tree URI are restored on later launches. Attach up to
   12 text files as context (20k chars per file, 60k total), and copy `./gradlew assembleDebug`.
-- **Model tools** — with a working directory open, the model can use a bounded, provider-neutral
-  tool loop (up to 10 steps) to list files (optionally recursive), read up to 8 files in one
-  `read_files` step, search text across the working directory with `search_files`, create
-  folders, and write complete files. Tool JSON is hidden from the reply and each run appears as
-  a status card. Reads are size bounded, paths must stay relative to the working directory, and
-  writes require the folder permission you granted.
+- **Model tools** — with a working directory open, the model can use a provider-neutral tool
+  loop with no step cap to list files (optionally recursive), read up to 32 files in one
+  `read_files` step, search text across the working directory with `search_files` (plain or
+  regex), create folders, and write any text file type. Several tool calls in one reply all
+  run in order, and a repeat guard stops a model that reissues the identical call. Tool JSON
+  is hidden from the reply and each run appears as a status card. Reads are size bounded,
+  paths must stay relative to the working directory, and writes require the folder permission
+  you granted.
 - **Vision input** — models marked **Vision** can receive PNG, JPEG or WebP images from the
   working directory, either attached from the file manager or read through `read_image`.
   Non-vision models cannot attach images. Up to 4 images and 12 MB per ask; image Base64 is
@@ -78,6 +82,9 @@ of ours.
   composer shows installed skills and EmberAgents; pick one to mention it. Skill descriptions
   stay as a short index in the prompt until a skill is mentioned, then its instructions are
   loaded for that turn. Skills are instructions only: scripts are never executed.
+- **Copy and motion** — reply, code-block and build-command copy actions animate into a
+  check with haptic feedback; panels, tool cards, status dots and list items settle with
+  short, calm transitions.
 - **Diff review** — when the model answers with a `diff` fenced block, Embersmith parses it into
   per-file cards. Each hunk has Approve/Reject controls (or Approve all); Apply writes the
   accepted hunks into the workspace through SAF, verifies context against the file on disk,
@@ -94,7 +101,7 @@ Needs JDK 21 and an Android SDK with platform 35. Point Gradle at the SDK with
 
 ```bash
 ./gradlew :app:assembleDebug       # debug APK
-./gradlew :app:testDebugUnitTest   # 133 JVM unit tests
+./gradlew :app:testDebugUnitTest   # 164 JVM unit tests
 ./gradlew :app:lintDebug           # Android lint
 ./gradlew :app:assembleRelease     # minified signed release APK (with signing inputs)
 ./scripts/build.sh test            # shorthand for the same tasks
@@ -198,28 +205,29 @@ Changes: [CHANGELOG.md](CHANGELOG.md).
 ./scripts/build.sh test
 ```
 
-133 JVM unit tests cover SSE framing and transport cancellation, structured provider errors
+164 JVM unit tests cover SSE framing and transport cancellation, structured provider errors
 and retry-delay parsing, all five provider codecs (request bodies, delta extraction, token
 usage, model-list filtering, errors), OpenAI/Gemini vision payloads, the fenced-code,
-markdown and tool-call parsers, batch file tools and workspace search, the skill frontmatter
-parser, GitHub zip installer and archive safety, `@` mention matching and GitHub URL parsing,
-syntax highlighting, unified-diff safety, the agent loop (hidden tool JSON, result feedback,
+markdown and tool-call parsers (including multi-call replies), batch file tools and workspace
+search, file-type MIME mapping, model-brand matching, the skill frontmatter parser, GitHub zip
+installer and archive safety, `@` mention matching and GitHub URL parsing, OpenRouter tier
+parsing and `:free` filtering, syntax highlighting, unified-diff safety, the agent loop (hidden tool JSON, result feedback,
 delegation, image retention, subagent usage), workspace path rules, the chat view model, and
 that every bundled font is real TrueType.
 
-## Known limits in 0.3.1
+## Known limits in 0.3.2
 
 - 0.3.1 was verified on a physical phone (RisingOS 9 / Android 17) with the `unslop` and
-  `superpowers` skill packs installed and working; a full TalkBack and keyboard pass is
-  still open.
+  `superpowers` skill packs installed and working; the 0.3.2 pass and a full TalkBack and
+  keyboard check are still open.
 - Update builds must be signed with the same maintainer-held release keystore; losing it
   means future releases cannot update an installed build.
 - Skills are instruction packs only: scripts bundled in a skill are stored but never run.
 - No git integration and no on-device build runner: Embersmith can read/write files through its
   tools and approved diffs, then you copy the build command and run it in your own terminal.
 - Tools use a JSON fence protocol rather than provider-native function calling, so a model
-  that ignores the `ember_tool` format will simply chat. Delegation is one level deep and
-  capped at 10 tool steps per ask.
+  that ignores the `ember_tool` format will simply chat. Delegation is one level deep; tool
+  steps are uncapped but identical repeated calls stop the loop.
 - Unified diffs are intentionally strict: hunks are matched against the current file text,
   and a stale hunk fails with a clear message instead of fuzzy patching.
 - Undo history is in memory for the current session; restarting the app forgets it.
@@ -229,7 +237,7 @@ that every bundled font is real TrueType.
 
 ## Launcher artwork
 
-The 0.3.1 icon is the "First Cut" mark: a solid isometric ingot in three warm-graphite
+The launcher icon (introduced in 0.3.1) is the "First Cut" mark: a solid isometric ingot in three warm-graphite
 planes, one ember caret slot chiselled through its top face and a single graphite chip
 lifting off the cut, on a flat `#161511` background. It replaces the 0.3 anvil, which was
 dropped after the rename because its silhouette was too close to the old icon at 48 dp.

@@ -99,11 +99,11 @@ class BatchToolsTest {
         assertFalse(empty.ok)
 
         val many = buildJsonObject {
-            put("paths", JsonArray((1..9).map { JsonPrimitive("f$it.kt") }))
+            put("paths", JsonArray((1..33).map { JsonPrimitive("f$it.kt") }))
         }
         val rejected = executor.execute(call("read_files", many), vision = false)
         assertFalse(rejected.ok)
-        assertTrue(rejected.text.contains("at most 8"))
+        assertTrue(rejected.text.contains("at most 32"))
     }
 
     @Test
@@ -144,6 +144,38 @@ class BatchToolsTest {
 
         val blank = executor.execute(call("search_files"), vision = false)
         assertFalse(blank.ok)
+    }
+
+    @Test
+    fun `create and append file tools`() = runTest {
+        val executor = executor()
+
+        val created = executor.execute(
+            call("create_file", buildJsonObject { put("path", "notes.py") }),
+            vision = false,
+        )
+        assertTrue(created.ok)
+        assertTrue(created.text.contains("Created notes.py"))
+
+        val missing = executor.execute(
+            call("append_file", buildJsonObject {
+                put("path", "notes.py")
+                put("content", "print(1)")
+            }),
+            vision = false,
+        )
+        assertFalse(missing.ok)
+        assertTrue(missing.text.contains("write_file"))
+
+        val appended = executor.execute(
+            call("append_file", buildJsonObject {
+                put("path", "Main.kt")
+                put("content", "// more\n")
+            }),
+            vision = false,
+        )
+        assertTrue(appended.ok)
+        assertTrue(appended.text.contains("Appended"))
     }
 
     @Test

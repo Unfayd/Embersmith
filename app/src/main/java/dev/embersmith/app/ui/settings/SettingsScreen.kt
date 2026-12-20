@@ -1,5 +1,11 @@
 package dev.embersmith.app.ui.settings
 
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
@@ -51,11 +57,13 @@ import dev.embersmith.app.EmbersmithApp
 import dev.embersmith.app.BuildConfig
 import dev.embersmith.app.R
 import dev.embersmith.app.data.agent.EmberAgent
+import dev.embersmith.app.data.model.ModelBrand
 import dev.embersmith.app.data.model.ModelRef
 import dev.embersmith.app.data.model.ProviderId
 import dev.embersmith.app.data.settings.ProviderState
 import dev.embersmith.app.data.skills.Skill
 import dev.embersmith.app.ui.chat.ChatUiState
+import dev.embersmith.app.ui.chat.BrandIcon
 import dev.embersmith.app.ui.chat.ModelSwitcherSheet
 import dev.embersmith.app.ui.theme.EmbersmithText
 import dev.embersmith.app.ui.theme.Radius
@@ -433,6 +441,31 @@ private fun SectionHeader(label: String) {
 }
 
 @Composable
+private fun StatusDot(color: Color, pulse: Boolean = true) {
+    val alpha = if (pulse) {
+        val transition = rememberInfiniteTransition(label = "statusDot")
+        val value by transition.animateFloat(
+            initialValue = 1f,
+            targetValue = 0.35f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse,
+            ),
+            label = "statusDotAlpha",
+        )
+        value
+    } else {
+        1f
+    }
+    Box(
+        Modifier
+            .size(Size.dot)
+            .clip(CircleShape)
+            .background(color.copy(alpha = alpha)),
+    )
+}
+
+@Composable
 private fun ProviderRow(state: ProviderState, onClick: () -> Unit) {
     val palette = embersmith
     Row(
@@ -445,7 +478,7 @@ private fun ProviderRow(state: ProviderState, onClick: () -> Unit) {
     ) {
         Column(Modifier.weight(1f)) {
             Text(
-                text = state.provider.label,
+                text = state.provider.label + if (state.freeTier == true) " · free" else "",
                 style = MaterialTheme.typography.bodyLarge,
                 color = palette.textPrimary,
             )
@@ -461,12 +494,7 @@ private fun ProviderRow(state: ProviderState, onClick: () -> Unit) {
         }
         if (state.configured) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier
-                        .size(Size.dot)
-                        .clip(CircleShape)
-                        .background(palette.positive),
-                )
+                StatusDot(color = palette.positive)
                 Spacer(Modifier.width(Space.sm))
                 Text(
                     text = stringResource(R.string.settings_provider_connected),
@@ -495,6 +523,11 @@ private fun ModelRow(model: ModelRef?, onClick: () -> Unit) {
             .padding(horizontal = Space.xl),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        BrandIcon(
+            brand = model?.let { ModelBrand.forModel(it.provider, it.id) },
+            size = 18.dp,
+            modifier = Modifier.padding(end = Space.sm),
+        )
         Column(Modifier.weight(1f)) {
             Text(
                 text = model?.label ?: stringResource(R.string.settings_model_none),

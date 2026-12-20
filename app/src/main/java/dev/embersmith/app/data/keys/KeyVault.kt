@@ -8,6 +8,8 @@ data class StoredCredential(
     val provider: ProviderId,
     val key: String,
     val accountId: String? = null,
+    /** OpenRouter only: whether the key is on the free tier, learned from /key. */
+    val freeTier: Boolean? = null,
 )
 
 /**

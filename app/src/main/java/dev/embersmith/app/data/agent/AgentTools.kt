@@ -18,6 +18,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
+/** Fences Embersmith treats as a tool call. `ember_tool` is canonical; `tool` is accepted. */
+internal val TOOL_MARKERS = listOf("```ember_tool", "```tool")
+
 const val EMBERSMITH_TOOL_MARKER = "```ember_tool"
 
 data class AgentToolCall(
@@ -31,36 +34,107 @@ data class ParsedAgentTool(
     val visibleText: String,
 )
 
+/** Every tool call in one reply, plus the reply with the tool blocks removed. */
+data class ParsedAgentTools(
+    val calls: List<AgentToolCall>,
+    val visibleText: String,
+)
+
 /**
- * Provider-neutral tool protocol. A model asks for one tool with a fenced JSON block;
- * [AgentChatEngine] executes it and sends the result back as the next user turn.
+ * Provider-neutral tool protocol. A model asks for tools with fenced JSON blocks;
+ * [AgentChatEngine] executes them and sends the results back as the next user turn.
+ *
+ * One reply may carry several calls (models often batch edits), the fence may be
+ * `ember_tool` or `tool`, and a block may be a single object or an array of objects.
  */
 object AgentToolParser {
 
     fun parse(text: String): ParsedAgentTool? {
-        val start = text.indexOf(EMBERSMITH_TOOL_MARKER)
-        if (start < 0) return null
-        val jsonStart = start + EMBERSMITH_TOOL_MARKER.length
-        // A closing fence is a line of its own. Markdown fences inside a JSON string are
-        // escaped as \n``` and therefore cannot terminate the tool call early.
-        val closing = CLOSING_FENCE.find(text, jsonStart)
+        val all = parseAll(text) ?: return null
+        return ParsedAgentTool(all.calls.first(), all.visibleText)
+    }
+
+    fun parseAll(text: String): ParsedAgentTools? {
+        val calls = mutableListOf<AgentToolCall>()
+        val visible = StringBuilder()
+        var cursor = 0
+        while (cursor < text.length) {
+            val hit = nextMarker(text, cursor) ?: break
+            visible.append(text, cursor, hit.start)
+            val block = readBlock(text, hit.start, hit.end)
+            if (block == null) {
+                // Not a tool after all: keep the fence visible and keep scanning after it.
+                visible.append(text, hit.start, hit.end)
+                cursor = hit.end
+            } else {
+                calls += block.calls
+                cursor = block.end
+            }
+        }
+        visible.append(text, cursor, text.length)
+        if (calls.isEmpty()) return null
+        return ParsedAgentTools(calls, visible.toString())
+    }
+
+    private data class Marker(val start: Int, val end: Int)
+
+    private data class Block(val calls: List<AgentToolCall>, val end: Int)
+
+    private fun nextMarker(text: String, from: Int): Marker? {
+        var best: Marker? = null
+        TOOL_MARKERS.forEach { marker ->
+            var index = text.indexOf(marker, from)
+            while (index >= 0) {
+                val end = index + marker.length
+                val next = text.getOrNull(end)
+                if (next == null || next.isWhitespace() || next == '{' || next == '[') {
+                    if (best == null || index < best!!.start) best = Marker(index, end)
+                    break
+                }
+                index = text.indexOf(marker, index + 1)
+            }
+        }
+        return best
+    }
+
+    private fun readBlock(text: String, start: Int, markerEnd: Int): Block? {
+        val closing = CLOSING_FENCE.find(text, markerEnd)
         val end: Int
         val after: Int
         if (closing != null) {
             end = closing.range.first
             after = closing.range.last + 1
         } else {
-            // Some models forget the closing fence. Accept a complete JSON object that ends
-            // the reply; anything else is treated as prose.
             val lastBrace = text.lastIndexOf('}')
-            if (lastBrace < jsonStart) return null
-            end = lastBrace + 1
-            after = lastBrace + 1
+            val lastBracket = text.lastIndexOf(']')
+            val last = maxOf(lastBrace, lastBracket)
+            if (last < markerEnd) return null
+            end = last + 1
+            after = last + 1
         }
-        val raw = text.substring(jsonStart, end).trim()
-        val root = runCatching {
-            dev.embersmith.app.data.net.Http.json.parseToJsonElement(raw).jsonObject
+        // Some models write a language word after the fence ("```ember_tool json") or
+        // pad the block; start at the first JSON token instead.
+        val slice = text.substring(markerEnd, end)
+        val jsonStart = slice.indexOfFirst { it == '{' || it == '[' }
+        val raw = (if (jsonStart >= 0) slice.substring(jsonStart) else slice).trim()
+        val parsed = runCatching {
+            dev.embersmith.app.data.net.Http.json.parseToJsonElement(raw)
         }.getOrNull() ?: return null
+        val calls = when (parsed) {
+            is JsonArray -> parsed.mapNotNull { element ->
+                (element as? JsonObject)?.let(::toCall)
+            }
+            is JsonObject -> listOfNotNull(toCall(parsed))
+            else -> emptyList()
+        }
+        if (calls.isEmpty()) return null
+        return Block(
+            calls = calls.map { it.copy(raw = text.substring(start, after)) },
+            end = after,
+        )
+    }
+
+    private fun toCall(root: JsonObject): AgentToolCall? {
         val name = root["name"]?.jsonPrimitive?.contentOrNull
             ?: root["tool"]?.jsonPrimitive?.contentOrNull
             ?: return null
@@ -73,11 +147,7 @@ object AgentToolParser {
                 if (key != "name" && key != "tool") put(key, value)
             }
         }
-        val call = AgentToolCall(name, args, text.substring(start, after))
-        return ParsedAgentTool(
-            call = call,
-            visibleText = text.substring(0, start) + stripToolBlocks(text.substring(after)),
-        )
+        return AgentToolCall(name.trim(), args, "")
     }
 
     /** `args` is normally an object; some models send it as a JSON string. */
@@ -85,30 +155,32 @@ object AgentToolParser {
         dev.embersmith.app.data.net.Http.json.parseToJsonElement(value.trim()).jsonObject
     }.getOrNull()
 
-    /** Only the first call is executed; extra blocks must never leak into the visible reply. */
-    private fun stripToolBlocks(text: String): String {
-        var result = text
-        while (true) {
-            val start = result.indexOf(EMBERSMITH_TOOL_MARKER)
-            if (start < 0) return result
-            val closing = CLOSING_FENCE.find(result, start + EMBERSMITH_TOOL_MARKER.length) ?: return result
-            result = result.removeRange(start, closing.range.last + 1)
-        }
-    }
-
-    private val CLOSING_FENCE = Regex("(?m)^```[ \\t]*$")
+    // A line that starts with a fence closes the block: JSON strings cannot contain a raw
+    // newline, so an inner markdown fence is always escaped as \n``` and never matches here.
+    private val CLOSING_FENCE = Regex("(?m)^```[^\n]*$")
 
     /** Text safe to stream now; holds back a partial tool marker or a whole tool call. */
     fun streamSafePrefix(text: String): String {
-        val marker = text.indexOf(EMBERSMITH_TOOL_MARKER)
-        if (marker >= 0) return text.substring(0, marker)
-        val max = minOf(text.length, EMBERSMITH_TOOL_MARKER.length - 1)
-        for (length in max downTo 1) {
-            if (text.endsWith(EMBERSMITH_TOOL_MARKER.substring(0, length))) {
-                return text.dropLast(length)
+        var cut = text.length
+        TOOL_MARKERS.forEach { marker ->
+            var index = text.indexOf(marker)
+            while (index >= 0) {
+                val next = text.getOrNull(index + marker.length)
+                if (next == null || next.isWhitespace() || next == '{' || next == '[') {
+                    cut = minOf(cut, index)
+                    break
+                }
+                index = text.indexOf(marker, index + 1)
+            }
+            val max = minOf(text.length, marker.length - 1)
+            for (length in max downTo 1) {
+                if (text.endsWith(marker.substring(0, length))) {
+                    cut = minOf(cut, text.length - length)
+                    break
+                }
             }
         }
-        return text
+        return text.substring(0, cut)
     }
 
     fun title(call: AgentToolCall): String = when (call.name) {
@@ -118,6 +190,8 @@ object AgentToolParser {
         "read_files" -> "Read ${call.args.paths().size} files"
         "search_files" -> "Search ${call.args.string("query").orEmpty().take(40)}"
         "write_file" -> "Write ${call.args.string("path").orEmpty()}"
+        "create_file" -> "New file ${call.args.string("path").orEmpty()}"
+        "append_file" -> "Append ${call.args.string("path").orEmpty()}"
         "create_folder" -> "Create folder ${call.args.string("path").orEmpty()}"
         "read_image" -> "View ${call.args.string("path").orEmpty()}"
         else -> call.name
@@ -160,10 +234,19 @@ class WorkspaceToolExecutor(
             "read_files" -> readFiles(call.args.paths())
             "search_files" -> searchFiles(call.args)
             "write_file" -> writeFile(call.args.string("path"), call.args.string("content"))
+            "create_file" -> createFile(call.args.string("path"))
+            "append_file" -> appendFile(call.args.string("path"), call.args.string("content"))
             "create_folder" -> createFolder(call.args.string("path"))
             "read_image" -> readImage(call.args.string("path"), vision)
             "ember_agent" -> delegate(call.args.string("name"), call.args.string("mission"))
-            else -> AgentToolResult("Unknown tool ${call.name}", ok = false)
+            else -> AgentToolResult(
+                "Unknown tool ${call.name}. Use list_files, read_file, read_files, search_files, " +
+                    "write_file, create_file, append_file, create_folder" +
+                    (if (vision) ", read_image" else "") +
+                    (if (agents().isNotEmpty()) " or ember_agent" else "") +
+                    ".",
+                ok = false,
+            )
         }
     } catch (cancellation: CancellationException) {
         throw cancellation
@@ -197,7 +280,7 @@ class WorkspaceToolExecutor(
             }
         }.sortedWith(compareBy({ !it.directory }, { it.path.lowercase() }))
 
-        val limit = if (recursive) 300 else 150
+        val limit = if (recursive) 600 else 300
         val body = buildString {
             append("Working directory: ")
             append(state.name ?: "workspace")
@@ -217,7 +300,7 @@ class WorkspaceToolExecutor(
                 if (entries.size > limit) append("… ${entries.size - limit} more entries")
             }
         }
-        return AgentToolResult(body.take(16_000))
+        return AgentToolResult(body.take(32_000))
     }
 
     private suspend fun readFile(path: String?): AgentToolResult {
@@ -225,8 +308,8 @@ class WorkspaceToolExecutor(
         val text = workspace.read(path!!)
             ?: return AgentToolResult("Could not read $path as text", ok = false)
         return AgentToolResult(
-            "<file path=\"$path\">\n${text.take(20_000)}" +
-                (if (text.length > 20_000) "\n… truncated …" else "") + "\n</file>",
+            "<file path=\"$path\">\n${text.take(MAX_READ_CHARS)}" +
+                (if (text.length > MAX_READ_CHARS) "\n… truncated …" else "") + "\n</file>",
         )
     }
 
@@ -234,23 +317,26 @@ class WorkspaceToolExecutor(
     private suspend fun readFiles(paths: List<String>): AgentToolResult {
         if (paths.isEmpty()) return AgentToolResult("read_files needs a paths list", ok = false)
         if (paths.size > MAX_BATCH_FILES) {
-            return AgentToolResult("Read at most $MAX_BATCH_FILES files at once", ok = false)
+            return AgentToolResult(
+                "Read at most $MAX_BATCH_FILES files at once; call read_files again for the rest",
+                ok = false,
+            )
         }
         val body = StringBuilder("<files>\n")
         var budget = MAX_BATCH_CHARS
         var read = 0
         paths.forEach { path ->
             if (!SafWorkspaceRepository.safeRelativePath(path)) {
-                body.append("<file path=\"$path\" error=\"unsafe path\" />\n")
+                body.append("<file path=\"").append(path).append("\" error=\"unsafe path\" />\n")
                 return@forEach
             }
             if (budget <= 0) {
-                body.append("<file path=\"$path\" error=\"budget exhausted\" />\n")
+                body.append("<file path=\"").append(path).append("\" error=\"budget exhausted\" />\n")
                 return@forEach
             }
             val text = workspace.read(path)
             if (text == null) {
-                body.append("<file path=\"$path\" error=\"not readable as text\" />\n")
+                body.append("<file path=\"").append(path).append("\" error=\"not readable as text\" />\n")
                 return@forEach
             }
             val clipped = text.take(minOf(MAX_BATCH_FILE_CHARS, budget))
@@ -276,6 +362,14 @@ class WorkspaceToolExecutor(
             return AgentToolResult("Use a relative path inside the working directory", ok = false)
         }
         val include = args.string("include").orEmpty().trim().trimStart('*').lowercase()
+        val caseSensitive = args.boolean("case_sensitive")
+        val useRegex = args.boolean("regex")
+        val pattern = if (useRegex) {
+            runCatching { Regex(query, if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)) }
+                .getOrElse { return AgentToolResult("Invalid regex: ${it.message?.take(80)}", ok = false) }
+        } else {
+            null
+        }
         val state = workspace.state.value
         val candidates = state.files.filter { file ->
             !file.directory &&
@@ -291,8 +385,13 @@ class WorkspaceToolExecutor(
             if (text.indexOf('\u0000') >= 0) continue
             scanned += 1
             text.lineSequence().forEachIndexed { index, line ->
-                if (matches.size < MAX_MATCHES && line.contains(query, ignoreCase = true)) {
-                    matches += "${file.path}:${index + 1}: ${line.trim().take(200)}"
+                if (matches.size < MAX_MATCHES) {
+                    val hit = if (pattern != null) {
+                        pattern.containsMatchIn(line)
+                    } else {
+                        line.contains(query, ignoreCase = !caseSensitive)
+                    }
+                    if (hit) matches += "${file.path}:${index + 1}: ${line.trim().take(240)}"
                 }
             }
             if (matches.size >= MAX_MATCHES) break
@@ -308,17 +407,46 @@ class WorkspaceToolExecutor(
                 if (matches.size >= MAX_MATCHES) append("… stopped at $MAX_MATCHES matches")
             }
         }
-        return AgentToolResult(body.take(16_000))
+        return AgentToolResult(body.take(32_000))
     }
 
     private suspend fun writeFile(path: String?, content: String?): AgentToolResult {
         if (!validFilePath(path)) return AgentToolResult("A safe relative file path is required", ok = false)
         if (content == null) return AgentToolResult("write_file needs a content string", ok = false)
-        if (content.length > 100_000) return AgentToolResult("File content is over 100k chars", ok = false)
+        if (content.length > MAX_WRITE_CHARS) {
+            return AgentToolResult("File content is over ${MAX_WRITE_CHARS / 1000}k chars", ok = false)
+        }
         return if (workspace.write(path!!, content)) {
             AgentToolResult("Wrote $path (${content.length} chars)")
         } else {
             AgentToolResult("Could not write $path", ok = false)
+        }
+    }
+
+    private suspend fun createFile(path: String?): AgentToolResult {
+        if (!validFilePath(path)) return AgentToolResult("A safe relative file path is required", ok = false)
+        return if (workspace.createFile(path!!)) {
+            AgentToolResult("Created $path")
+        } else {
+            AgentToolResult("Could not create $path", ok = false)
+        }
+    }
+
+    private suspend fun appendFile(path: String?, content: String?): AgentToolResult {
+        if (!validFilePath(path)) return AgentToolResult("A safe relative file path is required", ok = false)
+        if (content.isNullOrEmpty()) return AgentToolResult("append_file needs content", ok = false)
+        if (content.length > MAX_WRITE_CHARS) {
+            return AgentToolResult("Appended content is over ${MAX_WRITE_CHARS / 1000}k chars", ok = false)
+        }
+        val existing = workspace.read(path!!)
+            ?: return AgentToolResult("No text file at $path; use write_file to create it", ok = false)
+        if (existing.length + content.length > MAX_WRITE_CHARS) {
+            return AgentToolResult("$path would exceed ${MAX_WRITE_CHARS / 1000}k chars", ok = false)
+        }
+        return if (workspace.write(path, existing + content)) {
+            AgentToolResult("Appended ${content.length} chars to $path")
+        } else {
+            AgentToolResult("Could not append to $path", ok = false)
         }
     }
 
@@ -368,11 +496,13 @@ class WorkspaceToolExecutor(
         path != null && SafWorkspaceRepository.safeRelativePath(path)
 
     private companion object {
-        const val MAX_BATCH_FILES = 8
-        const val MAX_BATCH_FILE_CHARS = 12_000
-        const val MAX_BATCH_CHARS = 40_000
-        const val MAX_SEARCH_FILES = 40
-        const val MAX_SEARCH_BYTES = 120_000L
-        const val MAX_MATCHES = 80
+        const val MAX_BATCH_FILES = 32
+        const val MAX_BATCH_FILE_CHARS = 40_000
+        const val MAX_BATCH_CHARS = 120_000
+        const val MAX_READ_CHARS = 60_000
+        const val MAX_WRITE_CHARS = 1_000_000
+        const val MAX_SEARCH_FILES = 100
+        const val MAX_SEARCH_BYTES = 512_000L
+        const val MAX_MATCHES = 200
     }
 }

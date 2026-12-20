@@ -1,5 +1,6 @@
 package dev.embersmith.app.ui.chat
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -25,9 +26,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CreateNewFolder
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.NoteAdd
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.AlertDialog
@@ -35,6 +38,8 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -44,7 +49,6 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -54,17 +58,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.platform.LocalClipboardManager
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.embersmith.app.data.workspace.SafWorkspaceRepository
 import dev.embersmith.app.data.workspace.WorkspaceFile
+import dev.embersmith.app.data.workspace.WorkspaceTypes
 import dev.embersmith.app.ui.theme.EmbersmithText
 import dev.embersmith.app.ui.theme.Radius
 import dev.embersmith.app.ui.theme.Size
 import dev.embersmith.app.ui.theme.Space
 import dev.embersmith.app.ui.theme.embersmith
-import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -75,6 +78,7 @@ fun WorkspaceSheet(
     onOpenAppStorage: () -> Unit,
     onOpenDirectory: (String) -> Unit,
     onCreateFolder: (String) -> Unit,
+    onCreateFile: (String) -> Unit,
     onClose: () -> Unit,
     onRefresh: () -> Unit,
     onToggleAttachment: (String) -> Unit,
@@ -84,6 +88,7 @@ fun WorkspaceSheet(
     val workspace = state.workspace
     var query by remember { mutableStateOf("") }
     var newFolderOpen by remember { mutableStateOf(false) }
+    var newFileOpen by remember { mutableStateOf(false) }
     val visible = remember(workspace.files, query, workspace.directory) {
         val needle = query.trim().lowercase()
         if (needle.isEmpty()) {
@@ -192,6 +197,14 @@ fun WorkspaceSheet(
                             modifier = Modifier.size(Size.icon),
                         )
                     }
+                    IconButton(onClick = { newFileOpen = true }, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            imageVector = Icons.Outlined.NoteAdd,
+                            contentDescription = "New file",
+                            tint = palette.textSecondary,
+                            modifier = Modifier.size(Size.icon),
+                        )
+                    }
                     IconButton(
                         onClick = onRefresh,
                         enabled = !workspace.loading,
@@ -287,6 +300,7 @@ fun WorkspaceSheet(
                     ) {
                         items(visible, key = { it.path }) { file ->
                             WorkspaceFileRow(
+                                modifier = Modifier.animateItem(),
                                 file = file,
                                 attached = file.path in state.attachedSet,
                                 showFullPath = query.isNotBlank(),
@@ -335,10 +349,21 @@ fun WorkspaceSheet(
             },
         )
     }
+
+    if (newFileOpen) {
+        NewFileDialog(
+            onDismiss = { newFileOpen = false },
+            onConfirm = { path ->
+                onCreateFile(path)
+                newFileOpen = false
+            },
+        )
+    }
 }
 
 @Composable
 private fun WorkspaceFileRow(
+    modifier: Modifier = Modifier,
     file: WorkspaceFile,
     attached: Boolean,
     showFullPath: Boolean,
@@ -350,7 +375,7 @@ private fun WorkspaceFileRow(
     val imageBlocked = file.image && !vision
 
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(Radius.keycap))
             .clickable(
@@ -529,16 +554,186 @@ private fun NewFolderDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) 
 }
 
 @Composable
+private fun NewFileDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+    val palette = embersmith
+    var name by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf(WorkspaceTypes.COMMON_TYPES.first()) }
+    var customMode by remember { mutableStateOf(false) }
+    var customExtension by remember { mutableStateOf("") }
+    var menuOpen by remember { mutableStateOf(false) }
+    val extension = if (customMode) customExtension.trim().removePrefix(".") else selected.extension
+    val path = WorkspaceTypes.pathWithExtension(name, extension)
+    val safePath = path.isNotBlank() && SafWorkspaceRepository.safeRelativePath(path)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        titleContentColor = palette.textPrimary,
+        textContentColor = palette.textSecondary,
+        title = { Text("New file", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(Radius.control))
+                        .background(palette.raised)
+                        .border(1.dp, palette.hairline, RoundedCornerShape(Radius.control))
+                        .padding(horizontal = Space.md, vertical = Space.sm),
+                ) {
+                    BasicTextField(
+                        value = name,
+                        onValueChange = { name = it.take(120) },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.textPrimary),
+                        cursorBrush = SolidColor(palette.accent),
+                        decorationBox = { inner ->
+                            Box {
+                                if (name.isEmpty()) {
+                                    Text(
+                                        "File name, like notes or src/util.py",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = palette.textMuted,
+                                    )
+                                }
+                                inner()
+                            }
+                        },
+                    )
+                }
+                Spacer(Modifier.height(Space.md))
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(Radius.control))
+                            .background(palette.raised)
+                            .border(1.dp, palette.hairline, RoundedCornerShape(Radius.control))
+                            .clickable { menuOpen = true }
+                            .padding(horizontal = Space.md, vertical = Space.sm),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = if (customMode) {
+                                "Custom extension"
+                            } else {
+                                selected.displayName
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = palette.textPrimary,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Icon(
+                            imageVector = Icons.Outlined.ExpandMore,
+                            contentDescription = "Choose file type",
+                            tint = palette.textMuted,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                        containerColor = palette.surface,
+                    ) {
+                        WorkspaceTypes.COMMON_TYPES.forEach { type ->
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = type.displayName,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = palette.textPrimary,
+                                    )
+                                },
+                                onClick = {
+                                    selected = type
+                                    customMode = false
+                                    menuOpen = false
+                                },
+                            )
+                        }
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = "Custom extension…",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = palette.accentInk,
+                                )
+                            },
+                            onClick = {
+                                customMode = true
+                                menuOpen = false
+                            },
+                        )
+                    }
+                }
+                AnimatedVisibility(visible = customMode) {
+                    Column {
+                        Spacer(Modifier.height(Space.sm))
+                        Box(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(Radius.control))
+                                .background(palette.raised)
+                                .border(1.dp, palette.hairline, RoundedCornerShape(Radius.control))
+                                .padding(horizontal = Space.md, vertical = Space.sm),
+                        ) {
+                            BasicTextField(
+                                value = customExtension,
+                                onValueChange = { value ->
+                                    customExtension = value.filter { it.isLetterOrDigit() || it == '_' || it == '-' }.take(16)
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = palette.textPrimary),
+                                cursorBrush = SolidColor(palette.accent),
+                                decorationBox = { inner ->
+                                    Box {
+                                        if (customExtension.isEmpty()) {
+                                            Text(
+                                                "Extension, like py or html",
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = palette.textMuted,
+                                            )
+                                        }
+                                        inner()
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(Space.sm))
+                Text(
+                    text = when {
+                        path.isBlank() -> "Pick a name and a type."
+                        !safePath -> "Use a relative path inside the working directory (no '..')."
+                        else -> "Creates $path"
+                    },
+                    style = EmbersmithText.metaSmall,
+                    color = if (path.isNotBlank() && !safePath) palette.negative else palette.textMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(path) },
+                enabled = safePath && name.isNotBlank() && extension.isNotBlank(),
+            ) {
+                Text("Create", color = palette.accentInk)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel", color = palette.textSecondary) }
+        },
+    )
+}
+
+@Composable
 private fun BuildCommandRow() {
     val palette = embersmith
-    val clipboard = LocalClipboardManager.current
-    var copied by remember { mutableStateOf(false) }
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(1500)
-            copied = false
-        }
-    }
     val command = "./gradlew assembleDebug"
 
     Column(Modifier.fillMaxWidth()) {
@@ -559,19 +754,13 @@ private fun BuildCommandRow() {
                 color = palette.textPrimary,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(
-                onClick = {
-                    clipboard.setText(AnnotatedString(command))
-                    copied = true
-                },
+            CopyAction(
+                text = command,
+                tint = palette.accentInk,
+                label = "Copy",
+                copiedLabel = "Copied",
                 contentPadding = PaddingValues(horizontal = Space.sm, vertical = Space.xs),
-            ) {
-                Text(
-                    text = if (copied) "Copied" else "Copy",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (copied) palette.positive else palette.accentInk,
-                )
-            }
+            )
         }
     }
 }

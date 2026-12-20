@@ -19,7 +19,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 
-const val USER_AGENT = "Embersmith/0.3.1 (Android)"
+const val USER_AGENT = "Embersmith/0.3.2 (Android)"
 
 val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
 

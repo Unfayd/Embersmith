@@ -1,5 +1,57 @@
 # Changelog
 
+## 0.3.2 — unreleased
+
+No action limits, any file type, a richer tool protocol, and a smarter model picker.
+
+### Added
+
+- **Any file type**: the workspace has a New file action with a type picker for 28 common
+  types (Kotlin, Python, HTML, JS/TS, JSON, Markdown, CSS, Java, XML, YAML, SQL, shell, Go,
+  Rust, C/C++, Ruby, PHP, Swift, Dart, Lua, TOML, INI, CSV, proto, GraphQL, text) plus a
+  custom extension, and the model can write any text extension. `create_file` and
+  `append_file` tools were added.
+- **Tool protocol 2**: one reply may carry several tool calls (all execute in order and feed
+  back together), the fence may be `ember_tool` or `tool`, a block may be a single object or
+  an array, and `args` may be an object or a JSON string. `search_files` gained `regex` and
+  `case_sensitive`.
+- **No step cap**: the agent loop runs until the model stops. A repeat guard stops a model
+  that issues the identical call three times and explains why.
+- **Model search and "Show Every Model"** in the model switcher, with per-provider
+  "Show all N models" and brand icons (OpenAI, Gemini, Kimi, Qwen, Llama, Mistral, DeepSeek,
+  GLM, NVIDIA, Cloudflare, Groq, OpenRouter, Claude).
+- **OpenRouter free tier**: the key's `/key` response sets `is_free_tier`; free keys list only
+  `:free` models and Settings labels the provider "· free". Paid and unknown keys are never
+  labelled and see the full catalog.
+- **Kimi K3.1 Pro on NVIDIA NIM**: curated `moonshotai/kimi-k3.1-pro` (vision), Kimi-specific
+  sampling (temperature 0.6, top_p 0.95, 16k output), and `reasoning_content` streaming.
+- **Motion**: animated copy confirmation with haptics, send/stop morph, mention and
+  attachment panels, tool-card state, pulsing status dots, and list item placement.
+
+### Fixed
+
+- Crash when searching models: provider groups in the model switcher were
+  conditionally removed from a loop without stable identity, which could desync
+  Compose's applier (ArrayIndexOutOfBoundsException in LayoutNode.removeAt).
+  Every provider group is now wrapped in `key(provider)`, and a Robolectric
+  Compose test drives the search field and the "Show Every Model" toggle as a
+  regression guard.
+
+### Changed
+
+- Raised tool caps: `read_file` 60k chars, `read_files` 32 files / 120k batch, search 100
+  files / 512 KB / 200 matches, `write_file` 1M chars, workspace index 10,000 files.
+- Refreshed OpenRouter curated ids against the live catalog; added free variants.
+- NIM model labels drop the vendor prefix (`moonshotai/kimi-k3.1-pro` → `kimi-k3.1-pro`).
+
+### Known limits
+
+- The exact Kimi context window (1M) is reported by NIM but the app does not trim requests
+  to it; very long sessions still rely on the provider's own limit error.
+- Brand icons are vendor favicons used only to identify models; they remain trademarks of
+  their owners.
+- The 0.3.2 physical-device pass is pending.
+
 ## 0.3.1 — released
 
 Renamed the app from **Anvil** to **Embersmith** after the old name proved too common, and

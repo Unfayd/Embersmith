@@ -5,11 +5,13 @@ model keys. v0.1 made the shell real (one chat surface, three providers, keys on
 v0.2.0 added provider depth, release hygiene, a SAF workspace with reviewable unified diffs,
 and chat polish. v0.3.0 turns the workspace into a real file manager and gives the model
 file/image tools, two more providers, and configurable EmberAgents. v0.3.1 renames the app to
-Embersmith and moves the package, tool protocol and agent naming to the new identity.
+Embersmith and moves the package, tool protocol and agent naming to the new identity. v0.3.2
+removes action limits, adds any-file-type creation, a multi-call tool protocol, model search
+and brand marks, OpenRouter free-tier handling and Kimi-on-NIM support.
 
-Status: **v0.1 verified on a physical phone; v0.3.1 built and unit-tested (109 JVM tests),
-lint clean apart from dependency notices. The 0.3.1 device pass is open; release signing
-waits on a keystore.** Design brief: [DESIGN.md](DESIGN.md). Build steps: [README.md](README.md).
+Status: **v0.1 verified on a physical phone; v0.3.2 built and unit-tested (164 JVM tests),
+lint clean apart from dependency notices, release signed with the local keystore. The 0.3.2
+device pass is open.** Design brief: [DESIGN.md](DESIGN.md). Build steps: [README.md](README.md).
 
 ---
 
@@ -79,6 +81,20 @@ waits on a keystore.** Design brief: [DESIGN.md](DESIGN.md). Build steps: [READM
   a "Change folder" action reopens the picker without closing the workspace; folder rows
   show a chevron and announce "Open as working directory"; the X now only dismisses the
   sheet, with a separate "Stop using this folder" action.
+
+### Delivered in 0.3.2
+
+- **No action limits.** The agent loop has no step cap; a repeat guard stops an identical call
+  after three tries. Tool caps were raised (32 files per batch, 120k batch chars, 1M-char
+  writes, 10k indexed files).
+- **Any file type.** New file dialog with 28 types plus a custom extension; `create_file` and
+  `append_file` tools; every text extension writable.
+- **Tool protocol 2.** Multiple calls per reply, `ember_tool` or `tool` fences, object or array
+  blocks, args as object or JSON string, regex/case-sensitive search.
+- **Model picker.** Search, "Show Every Model", per-provider expansion, brand icons, and
+  OpenRouter free-tier labels with a `:free`-only list.
+- **Kimi K3.1 Pro on NIM.** Curated vision entry, Kimi sampling, reasoning-content streaming.
+- **Motion.** Animated copy confirmation, composer morph, panels, tool cards and status dots.
 
 ---
 

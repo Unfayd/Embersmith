@@ -161,6 +161,69 @@ class AgentChatEngineTest {
         assertEquals("Before\n\nAfter", parsed.visibleText)
     }
 
+    @Test
+    fun `several calls in one reply all run and feed back together`() = runTest {
+        val remote = ScriptedEngine(
+            listOf(
+                listOf(
+                    ChatEvent.Delta(
+                        "```ember_tool\n{\"name\":\"write_file\",\"args\":{\"path\":\"a.kt\",\"content\":\"a\"}}\n```\n" +
+                            "```ember_tool\n{\"name\":\"write_file\",\"args\":{\"path\":\"b.kt\",\"content\":\"b\"}}\n```",
+                    ),
+                    ChatEvent.Done,
+                ),
+                listOf(ChatEvent.Delta("Both written."), ChatEvent.Done),
+            ),
+        )
+        val engine = AgentChatEngine(remote, FakeWorkspace(), { emptyList() })
+
+        val events = engine.stream(request()).toList()
+        val tools = events.filterIsInstance<ChatEvent.Tool>()
+
+        assertEquals(4, tools.size)
+        assertEquals(2, tools.count { it.run.state == ToolRunState.Complete })
+        val feedback = remote.requests[1].messages.last().text
+        assertEquals(2, Regex("<tool_result").findAll(feedback).count())
+        assertTrue(feedback.contains("<tool_result name=\"write_file\" ok=\"true\">"))
+    }
+
+    @Test
+    fun `identical calls stop the loop instead of running forever`() = runTest {
+        val same = listOf(
+            ChatEvent.Delta("```ember_tool\n{\"name\":\"list_files\",\"args\":{\"path\":\"\"}}\n```"),
+            ChatEvent.Done,
+        )
+        val remote = ScriptedEngine(List(5) { same })
+        val engine = AgentChatEngine(remote, FakeWorkspace(), { emptyList() })
+
+        val events = engine.stream(request()).toList()
+        val text = events.filterIsInstance<ChatEvent.Delta>().joinToString("") { it.text }
+
+        assertTrue(text.contains("I stopped because list_files"))
+        assertEquals(4, remote.requests.size)
+    }
+
+    @Test
+    fun `there is no tool step cap`() = runTest {
+        val answers = (1..12).map { index ->
+            listOf(
+                ChatEvent.Delta(
+                    "```ember_tool\n{\"name\":\"list_files\",\"args\":{\"path\":\"dir$index\"}}\n```",
+                ),
+                ChatEvent.Done,
+            )
+        } + listOf(listOf(ChatEvent.Delta("Done scanning."), ChatEvent.Done))
+        val remote = ScriptedEngine(answers)
+        val engine = AgentChatEngine(remote, FakeWorkspace(), { emptyList() })
+
+        val events = engine.stream(request()).toList()
+        val text = events.filterIsInstance<ChatEvent.Delta>().joinToString("") { it.text }
+
+        assertEquals(13, remote.requests.size)
+        assertTrue(text.contains("Done scanning."))
+        assertFalse(text.contains("step limit"))
+    }
+
     private fun request(images: List<ChatImage> = emptyList()) = ChatRequest(
         model = model,
         messages = listOf(ChatMessage("u1", Role.User, "Inspect the project")),

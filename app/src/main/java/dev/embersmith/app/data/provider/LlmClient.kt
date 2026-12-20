@@ -4,6 +4,7 @@ import dev.embersmith.app.data.keys.StoredCredential
 import dev.embersmith.app.data.model.ChatMessage
 import dev.embersmith.app.data.model.ChatRequest
 import dev.embersmith.app.data.model.ProviderId
+import dev.embersmith.app.data.model.ProviderTier
 import dev.embersmith.app.data.model.Role
 import dev.embersmith.app.data.model.TokenUsage
 import kotlinx.coroutines.flow.Flow
@@ -37,6 +38,9 @@ interface LlmClient {
 
     /** Model ids from the provider, best effort. An unsupported endpoint returns empty. */
     suspend fun listModels(credential: StoredCredential): List<String>
+
+    /** Free/paid tier for this key, when the provider exposes it. Never throws. */
+    suspend fun accountTier(credential: StoredCredential): ProviderTier? = null
 }
 
 /** The messages worth sending: completed turns and the user's current one. */
@@ -112,13 +116,16 @@ internal fun geminiContents(request: ChatRequest): JsonArray = buildJsonArray {
 internal fun openAiBody(
     request: ChatRequest,
     includeUsage: Boolean = false,
+    temperature: Double = 0.4,
+    topP: Double = 1.0,
+    maxTokens: Int = 8192,
 ): kotlinx.serialization.json.JsonObject = buildJsonObject {
     put("model", request.model.id)
     put("messages", openAiMessages(request))
     put("stream", true)
-    put("temperature", 0.4)
-    put("top_p", 1.0)
-    put("max_tokens", 8192)
+    put("temperature", temperature)
+    put("top_p", topP)
+    put("max_tokens", maxTokens)
     if (includeUsage) {
         putJsonObject("stream_options") { put("include_usage", true) }
     }

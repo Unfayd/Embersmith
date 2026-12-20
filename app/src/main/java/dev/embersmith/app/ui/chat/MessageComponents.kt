@@ -12,6 +12,9 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -61,6 +64,7 @@ import dev.embersmith.app.data.net.ProviderErrorKind
 import dev.embersmith.app.data.workspace.UnifiedDiff
 import dev.embersmith.app.ui.theme.EmbersmithPalette
 import dev.embersmith.app.ui.theme.EmbersmithText
+import dev.embersmith.app.ui.theme.Motion
 import dev.embersmith.app.ui.theme.Radius
 import dev.embersmith.app.ui.theme.Size
 import dev.embersmith.app.ui.theme.Space
@@ -190,14 +194,29 @@ fun AssistantMessage(
 @Composable
 private fun ToolRunRow(run: ToolRun) {
     val palette = embersmith
-    val tint = when (run.state) {
+    val target = when (run.state) {
         ToolRunState.Running -> palette.accent
         ToolRunState.Complete -> palette.positive
         ToolRunState.Failed -> palette.negative
     }
+    val tint by animateColorAsState(
+        targetValue = target,
+        animationSpec = tween(durationMillis = Motion.Standard, easing = Motion.Easing),
+        label = "toolTint",
+    )
+    val pulse by rememberInfiniteTransition(label = "toolPulse").animateFloat(
+        initialValue = 1f,
+        targetValue = 0.35f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 700, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "toolPulseAlpha",
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .animateContentSize()
             .clip(RoundedCornerShape(Radius.control))
             .background(palette.raised.copy(alpha = 0.55f))
             .padding(horizontal = Space.md, vertical = Space.sm),
@@ -208,7 +227,7 @@ private fun ToolRunRow(run: ToolRun) {
                 .padding(top = 6.dp)
                 .size(Size.dot)
                 .clip(CircleShape)
-                .background(tint),
+                .background(tint.copy(alpha = if (run.state == ToolRunState.Running) pulse else 1f)),
         )
         Spacer(Modifier.width(Space.sm))
         Column(Modifier.weight(1f)) {
@@ -227,15 +246,17 @@ private fun ToolRunRow(run: ToolRun) {
                 )
             }
         }
-        Text(
-            text = when (run.state) {
-                ToolRunState.Running -> "Running"
-                ToolRunState.Complete -> "Done"
-                ToolRunState.Failed -> "Failed"
-            },
-            style = EmbersmithText.metaSmall,
-            color = tint,
-        )
+        AnimatedContent(targetState = run.state, label = "toolState") { toolState ->
+            Text(
+                text = when (toolState) {
+                    ToolRunState.Running -> "Running"
+                    ToolRunState.Complete -> "Done"
+                    ToolRunState.Failed -> "Failed"
+                },
+                style = EmbersmithText.metaSmall,
+                color = tint,
+            )
+        }
     }
 }
 
@@ -351,33 +372,16 @@ private fun errorHint(kind: ProviderErrorKind): String = when (kind) {
 @Composable
 private fun CompleteFooter(message: ChatMessage, isLast: Boolean, callbacks: MessageCallbacks) {
     val palette = embersmith
-    val clipboard = LocalClipboardManager.current
-    var copied by remember { mutableStateOf(false) }
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(1500)
-            copied = false
-        }
-    }
-
     Row(
         modifier = Modifier.padding(top = Space.xs),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(Space.xs),
     ) {
-        TextButton(
-            onClick = {
-                clipboard.setText(AnnotatedString(message.text))
-                copied = true
-            },
-            contentPadding = PaddingValues(horizontal = Space.sm, vertical = Space.xs),
-        ) {
-            Text(
-                text = stringResource(if (copied) R.string.chat_copied_reply else R.string.chat_copy_reply),
-                style = MaterialTheme.typography.labelMedium,
-                color = if (copied) palette.positive else palette.textSecondary,
-            )
-        }
+        CopyAction(
+            text = message.text,
+            label = stringResource(R.string.chat_copy_reply),
+            copiedLabel = stringResource(R.string.chat_copied_reply),
+        )
         if (isLast) {
             TextButton(
                 onClick = callbacks.onRegenerate,
@@ -418,15 +422,7 @@ fun StreamingCaret() {
 @Composable
 private fun CodeBlock(block: Block.Code) {
     val palette = embersmith
-    val clipboard = LocalClipboardManager.current
-    var copied by remember { mutableStateOf(false) }
-
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(1500)
-            copied = false
-        }
-    }
+    val lines = remember(block.code) { block.code.count { it == '\n' } + 1 }
 
     val highlighted = remember(block.code, block.language, palette) {
         highlightedCode(block.code, block.language, palette)
@@ -447,26 +443,16 @@ private fun CodeBlock(block: Block.Code) {
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = block.language ?: "code",
+                text = (block.language ?: "code") + " · " + lines + if (lines == 1) " line" else " lines",
                 style = EmbersmithText.metaSmall,
                 color = palette.textMuted,
             )
-            IconButton(
-                onClick = {
-                    clipboard.setText(AnnotatedString(block.code))
-                    copied = true
-                },
-                modifier = Modifier.size(28.dp),
-            ) {
-                Icon(
-                    imageVector = if (copied) Icons.Outlined.Check else Icons.Outlined.ContentCopy,
-                    contentDescription = stringResource(
-                        if (copied) R.string.code_copied else R.string.code_copy,
-                    ),
-                    tint = if (copied) palette.positive else palette.textMuted,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
+            CopyAction(
+                text = block.code,
+                tint = palette.textMuted,
+                copiedLabel = stringResource(R.string.code_copied),
+                contentPadding = PaddingValues(horizontal = Space.sm, vertical = Space.xs),
+            )
         }
         HorizontalDivider(color = palette.hairline)
         SelectionContainer {

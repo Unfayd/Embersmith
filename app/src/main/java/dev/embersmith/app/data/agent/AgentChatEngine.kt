@@ -3,6 +3,7 @@ package dev.embersmith.app.data.agent
 import dev.embersmith.app.data.chat.ChatEngine
 import dev.embersmith.app.data.model.EmbersmithPrompts
 import dev.embersmith.app.data.model.ChatEvent
+import dev.embersmith.app.data.model.ChatImage
 import dev.embersmith.app.data.model.ChatMessage
 import dev.embersmith.app.data.model.ChatRequest
 import dev.embersmith.app.data.model.Role
@@ -15,15 +16,15 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 
 /**
- * Adds a bounded tool loop to any streaming provider. The wire format stays provider
- * neutral: a model writes one `ember_tool` JSON fence, the workspace executes it, and the
- * result goes back as a user turn. EmberAgents use the same loop without nested delegation.
+ * Adds a tool loop to any streaming provider. The wire format stays provider neutral: a
+ * model writes `ember_tool` JSON fences, the workspace executes them in order, and the
+ * results go back as one user turn. There is no step cap; a repeat guard stops a model that
+ * keeps issuing the identical call. EmberAgents reuse the loop without nested delegation.
  */
 class AgentChatEngine(
     private val delegate: ChatEngine,
     private val workspace: WorkspaceRepository,
     private val agents: () -> List<EmberAgent>,
-    private val maxToolSteps: Int = 10,
 ) : ChatEngine {
 
     override fun stream(request: ChatRequest): Flow<ChatEvent> = streamInternal(request, depth = 0)
@@ -44,7 +45,7 @@ class AgentChatEngine(
         }
 
         var nextRequest = baseRequest
-        var steps = 0
+        val repeats = mutableMapOf<String, Int>()
         var totalInput = 0
         var totalOutput = 0
         var sawUsage = false
@@ -92,7 +93,7 @@ class AgentChatEngine(
             }
 
             val full = turn.toString()
-            val parsed = AgentToolParser.parse(full)
+            val parsed = AgentToolParser.parseAll(full)
             if (parsed == null) {
                 if (full.length > emitted) emit(ChatEvent.Delta(full.substring(emitted)))
                 emit(ChatEvent.Done)
@@ -105,45 +106,54 @@ class AgentChatEngine(
                 emitted = visible.length
             }
 
-            val call = parsed.call
-            if (steps >= maxToolSteps) {
-                emit(ChatEvent.Delta("\n\nI reached the tool step limit. Ask me to continue."))
-                emit(ChatEvent.Done)
-                return@flow
-            }
-            val runId = UUID.randomUUID().toString()
-            val title = AgentToolParser.title(call)
-            emit(
-                ChatEvent.Tool(
-                    ToolRun(id = runId, name = call.name, title = title, state = ToolRunState.Running),
-                ),
-            )
-
             val executor = WorkspaceToolExecutor(workspace, agents) { agent, mission ->
                 runSubagent(agent, mission, depth)
             }
-            val result = if (depth > 0 && call.name == "ember_agent") {
-                AgentToolResult("Nested EmberAgent delegation is disabled", ok = false)
-            } else {
-                executor.execute(call, nextRequest.model.vision)
-            }
-            emit(
-                ChatEvent.Tool(
-                    ToolRun(
-                        id = runId,
-                        name = call.name,
-                        title = title,
-                        detail = result.text.replace(Regex("\\s+"), " ").take(180),
-                        state = if (result.ok) ToolRunState.Complete else ToolRunState.Failed,
+            val results = StringBuilder()
+            val resultImages = mutableListOf<ChatImage>()
+            var repeated: String? = null
+            parsed.calls.forEach { call ->
+                val signature = call.name + "\u0000" + call.args.toString()
+                val seen = (repeats[signature] ?: 0) + 1
+                repeats[signature] = seen
+                if (seen > MAX_REPEATS) {
+                    if (repeated == null) repeated = call.name
+                    return@forEach
+                }
+                val runId = UUID.randomUUID().toString()
+                val title = AgentToolParser.title(call)
+                emit(
+                    ChatEvent.Tool(
+                        ToolRun(id = runId, name = call.name, title = title, state = ToolRunState.Running),
                     ),
-                ),
-            )
-
-            result.usage?.let { usage ->
-                sawUsage = true
-                totalInput += usage.input ?: 0
-                totalOutput += usage.output ?: 0
-                emit(ChatEvent.Usage(TokenUsage(totalInput, totalOutput)))
+                )
+                val result = if (depth > 0 && call.name == "ember_agent") {
+                    AgentToolResult("Nested EmberAgent delegation is disabled", ok = false)
+                } else {
+                    executor.execute(call, nextRequest.model.vision)
+                }
+                emit(
+                    ChatEvent.Tool(
+                        ToolRun(
+                            id = runId,
+                            name = call.name,
+                            title = title,
+                            detail = result.text.replace(Regex("\\s+"), " ").take(180),
+                            state = if (result.ok) ToolRunState.Complete else ToolRunState.Failed,
+                        ),
+                    ),
+                )
+                resultImages.addAll(result.images)
+                result.usage?.let { usage ->
+                    sawUsage = true
+                    totalInput += usage.input ?: 0
+                    totalOutput += usage.output ?: 0
+                    emit(ChatEvent.Usage(TokenUsage(totalInput, totalOutput)))
+                }
+                results.append("<tool_result name=\"").append(call.name)
+                    .append("\" ok=\"").append(result.ok).append("\">\n")
+                    .append(result.text)
+                    .append("\n</tool_result>\n")
             }
 
             nextRequest = nextRequest.copy(
@@ -154,25 +164,22 @@ class AgentChatEngine(
                 ) + ChatMessage(
                     id = UUID.randomUUID().toString(),
                     role = Role.User,
-                    text = buildString {
-                        append("<tool_result name=\"")
-                        append(call.name)
-                        append("\" ok=\"")
-                        append(result.ok)
-                        append("\">\n")
-                        append(result.text)
-                        append("\n</tool_result>")
-                    },
+                    text = results.toString().trimEnd(),
                 ),
                 // Keep earlier images available while tools are being used, and add read_image.
-                images = (nextRequest.images + result.images).distinctBy { it.path },
-                systemPrompt = if (steps + 1 >= maxToolSteps) {
-                    nextRequest.systemPrompt + "\nThe tool step limit is reached. Give your final answer without more tools."
-                } else {
-                    nextRequest.systemPrompt
-                },
+                images = (nextRequest.images + resultImages).distinctBy { it.path },
             )
-            steps += 1
+            val stopped = repeated
+            if (stopped != null) {
+                emit(
+                    ChatEvent.Delta(
+                        "\n\nI stopped because $stopped was called with the same arguments " +
+                            "$MAX_REPEATS times. Tell me what to do differently and I will continue.",
+                    ),
+                )
+                emit(ChatEvent.Done)
+                return@flow
+            }
         }
     }
 
@@ -209,21 +216,28 @@ class AgentChatEngine(
         }
     }
 
+    private companion object {
+        const val MAX_REPEATS = 3
+    }
+
     private fun toolPrompt(
         workspace: WorkspaceRepository,
         agents: List<EmberAgent>,
         vision: Boolean,
     ): String = buildString {
         append("\n\n## Embersmith tools\n")
-        append("You can act through tools. To call one, output exactly one fenced block in this shape:\n")
+        append("You can act through tools. To call them, output fenced blocks in this shape:\n")
         append("```ember_tool\n{\"name\":\"list_files\",\"args\":{\"path\":\"\"}}\n```\n")
-        append("Use one tool per reply. Never invent a tool result; Embersmith executes it and sends ")
-        append("the result in a tool_result message, then you continue. Paths are relative to the ")
-        append("current working directory and cannot contain '..'.\n")
+        append("You may call several tools in one reply (up to 4 is a good batch); Embersmith ")
+        append("executes every block in order and sends the results in tool_result messages, then ")
+        append("you continue. Never invent a tool result. Paths are relative to the current ")
+        append("working directory and cannot contain '..'.\n")
         append("Tools: list_files(path optional, recursive optional) to browse; ")
         append("read_files(paths) to read up to 8 files in one step; ")
         append("search_files(query, path optional, include optional) to find text across files; ")
-        append("read_file(path); write_file(path, content) for a complete new or rewritten file; ")
+        append("read_file(path); write_file(path, content) for a complete new or rewritten file ")
+        append("(any text type: .kt, .py, .html, .json, .md, .css, .sh and so on); ")
+        append("create_file(path) for an empty file; append_file(path, content) to add to a file; ")
         append("create_folder(path). ")
         append("To scan a project, call list_files with recursive=true, then read_files on the ")
         append("relevant paths, or search_files when you know a symbol or phrase. ")

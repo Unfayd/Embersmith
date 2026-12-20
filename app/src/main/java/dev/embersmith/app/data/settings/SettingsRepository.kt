@@ -14,6 +14,8 @@ data class ProviderState(
     val accountId: String? = null,
     val model: ModelRef = ModelCatalog.defaultFor(provider),
     val status: ConnectionStatus = ConnectionStatus.NotConfigured,
+    /** True only when the provider confirmed a free-tier account (OpenRouter today). */
+    val freeTier: Boolean? = null,
 )
 
 data class SettingsState(

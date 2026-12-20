@@ -77,6 +77,7 @@ data class ChatUiState(
     val configuredProviders: Set<ProviderId> = emptySet(),
     val refreshingProviders: Set<ProviderId> = emptySet(),
     val modelError: String? = null,
+    val freeTierProviders: Set<ProviderId> = emptySet(),
     val skills: List<Skill> = emptyList(),
     val agents: List<EmberAgent> = emptyList(),
 ) {
@@ -144,6 +145,10 @@ class ChatViewModel(
                             .toSet(),
                         refreshingProviders = settingsState.refreshing,
                         modelError = settingsState.modelError,
+                        freeTierProviders = settingsState.providers
+                            .filter { provider -> provider.freeTier == true }
+                            .map { provider -> provider.provider }
+                            .toSet(),
                         attachedFiles = if (settingsState.activeModel?.vision == false) {
                             it.attachedFiles.filterNot(SafWorkspaceRepository::isImagePath)
                         } else {
@@ -476,6 +481,18 @@ class ChatViewModel(
     fun refreshWorkspace() {
         val repository = workspace ?: return
         viewModelScope.launch { repository.refresh() }
+    }
+
+    /** Creates an empty file of any type in the working directory. */
+    fun createFile(path: String) {
+        val repository = workspace ?: return
+        if (path.isBlank()) return
+        viewModelScope.launch {
+            val created = repository.createFile(path)
+            if (!created) {
+                _state.update { it.copy(diffError = "Could not create $path") }
+            }
+        }
     }
 
     fun toggleAttachment(path: String) {

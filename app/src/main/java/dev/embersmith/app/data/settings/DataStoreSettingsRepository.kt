@@ -10,6 +10,7 @@ import dev.embersmith.app.data.keys.StoredCredential
 import dev.embersmith.app.data.model.ModelCatalog
 import dev.embersmith.app.data.model.ModelRef
 import dev.embersmith.app.data.model.ProviderId
+import dev.embersmith.app.data.model.ProviderTier
 import dev.embersmith.app.data.net.ProviderException
 import dev.embersmith.app.data.provider.KeyValidator
 import dev.embersmith.app.data.provider.LlmClient
@@ -79,7 +80,9 @@ class DataStoreSettingsRepository(
             throw InvalidKeyException("Could not verify the key", error)
         }
 
-        vault.put(StoredCredential(provider, trimmedKey, trimmedAccount))
+        val credential = StoredCredential(provider, trimmedKey, trimmedAccount)
+        val tier = clients[provider]?.accountTier(credential)
+        vault.put(credential.copy(freeTier = tier?.let { it == ProviderTier.Free }))
         store.edit { preferences ->
             preferences[DEFAULT_MODEL] = preferences[DEFAULT_MODEL]
                 ?: encode(ModelCatalog.defaultFor(provider))
@@ -87,6 +90,11 @@ class DataStoreSettingsRepository(
                 ?: ModelCatalog.defaultFor(provider).id
         }
         refresh()
+        // A free-tier OpenRouter key only reaches :free models; list them right away so the
+        // switcher never offers something the key cannot call.
+        if (provider == ProviderId.OpenRouter && tier == ProviderTier.Free) {
+            refreshModels(provider)
+        }
     }
 
     override suspend fun removeCredential(provider: ProviderId) {
@@ -127,9 +135,32 @@ class DataStoreSettingsRepository(
 
         _state.update { it.copy(refreshing = it.refreshing + provider, modelError = null) }
         return try {
-            val ids = client.listModels(credential)
+            val tier = client.accountTier(credential)
+            if (tier != null) {
+                val free = tier == ProviderTier.Free
+                if (credential.freeTier != free) {
+                    vault.put(credential.copy(freeTier = free))
+                    refresh()
+                }
+            }
+            val freeTier = tier == ProviderTier.Free ||
+                (tier == null && credential.freeTier == true)
+            val listed = client.listModels(credential)
+            val ids = if (provider == ProviderId.OpenRouter && freeTier) {
+                listed.filter { it.endsWith(":free", ignoreCase = true) }
+            } else {
+                listed
+            }
             if (ids.isEmpty()) {
-                _state.update { it.copy(modelError = "The provider returned no models") }
+                _state.update {
+                    it.copy(
+                        modelError = if (freeTier && listed.isNotEmpty()) {
+                            "This free-tier key listed no :free models"
+                        } else {
+                            "The provider returned no models"
+                        },
+                    )
+                }
                 0
             } else {
                 val refs = ids.map { ModelCatalog.remote(provider, it) }
@@ -157,10 +188,13 @@ class DataStoreSettingsRepository(
 
     private suspend fun refresh() {
         val preferences: Preferences = store.data.first()
-        val models = ProviderId.entries.associateWith { mergedModels(it) }
+        val credentials = ProviderId.entries.associateWith { vault.get(it) }
+        val models = ProviderId.entries.associateWith { provider ->
+            mergedModels(provider, freeTier = credentials[provider]?.freeTier == true)
+        }
 
         val providers = ProviderId.entries.map { provider ->
-            val credential = vault.get(provider)
+            val credential = credentials[provider]
             val available = models.getValue(provider)
             val storedModelId = preferences[modelKey(provider)]
             val model = storedModelId?.let { id -> available.firstOrNull { it.id == id } }
@@ -172,6 +206,7 @@ class DataStoreSettingsRepository(
                 accountId = credential?.accountId,
                 model = model,
                 status = if (credential != null) ConnectionStatus.Ready else ConnectionStatus.NotConfigured,
+                freeTier = credential?.freeTier,
             )
         }
 
@@ -193,9 +228,16 @@ class DataStoreSettingsRepository(
      * curated id (a retired generation) is trusted over the pinned list, which is the point
      * of refresh. Workers AI's search filter is conservative, so it stays a union.
      */
-    private fun mergedModels(provider: ProviderId): List<ModelRef> {
-        val curated = ModelCatalog.byProvider[provider].orEmpty()
-        val remote = remoteModels[provider].orEmpty()
+    private fun mergedModels(provider: ProviderId, freeTier: Boolean = false): List<ModelRef> {
+        fun List<ModelRef>.onlyReachable(): List<ModelRef> =
+            if (provider == ProviderId.OpenRouter && freeTier) {
+                filter { it.id.endsWith(":free", ignoreCase = true) }
+            } else {
+                this
+            }
+
+        val curated = ModelCatalog.byProvider[provider].orEmpty().onlyReachable()
+        val remote = remoteModels[provider].orEmpty().onlyReachable()
         if (remote.isEmpty()) return curated
 
         val remoteIds = remote.map { it.id }.toSet()

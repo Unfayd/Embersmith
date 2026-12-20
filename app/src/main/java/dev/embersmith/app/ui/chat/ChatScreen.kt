@@ -4,6 +4,21 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -122,6 +137,7 @@ data class ChatCallbacks(
     val onOpenAppStorage: () -> Unit,
     val onOpenDirectory: (String) -> Unit,
     val onCreateFolder: (String) -> Unit,
+    val onCreateFile: (String) -> Unit,
     val onCloseWorkspace: () -> Unit,
     val onRefreshWorkspace: () -> Unit,
     val onToggleAttachment: (String) -> Unit,
@@ -203,6 +219,7 @@ fun ChatRoute(onOpenSettings: () -> Unit) {
             onOpenAppStorage = { viewModel.openAppWorkspace("shared") },
             onOpenDirectory = viewModel::setWorkspaceDirectory,
             onCreateFolder = viewModel::createWorkspaceFolder,
+            onCreateFile = viewModel::createFile,
             onCloseWorkspace = viewModel::closeWorkspace,
             onRefreshWorkspace = viewModel::refreshWorkspace,
             onToggleAttachment = viewModel::toggleAttachment,
@@ -339,6 +356,7 @@ fun ChatScreen(
             },
             onOpenDirectory = callbacks.onOpenDirectory,
             onCreateFolder = callbacks.onCreateFolder,
+            onCreateFile = callbacks.onCreateFile,
             onClose = callbacks.onCloseWorkspace,
             onRefresh = callbacks.onRefreshWorkspace,
             onToggleAttachment = callbacks.onToggleAttachment,
@@ -415,11 +433,23 @@ private fun ChatTopBar(
                         .padding(vertical = Space.xxs),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    val dotAlpha by rememberInfiniteTransition(label = "modelDot").animateFloat(
+                        initialValue = 1f,
+                        targetValue = 0.35f,
+                        animationSpec = infiniteRepeatable(
+                            animation = tween(durationMillis = 900, easing = LinearEasing),
+                            repeatMode = RepeatMode.Reverse,
+                        ),
+                        label = "modelDotAlpha",
+                    )
                     Box(
                         Modifier
                             .size(Size.dot)
                             .clip(CircleShape)
-                            .background(if (state.model != null) palette.positive else palette.textMuted),
+                            .background(
+                                (if (state.model != null) palette.positive else palette.textMuted)
+                                    .copy(alpha = if (state.model != null) dotAlpha else 0.6f),
+                            ),
                     )
                     Spacer(Modifier.width(Space.sm))
                     Text(
@@ -485,6 +515,7 @@ private fun MessageList(
         verticalArrangement = Arrangement.spacedBy(Space.xl),
     ) {
         itemsIndexed(state.messages, key = { _, message -> message.id }) { index, message ->
+            Box(Modifier.animateItem()) {
             when (message.role) {
                 Role.User -> UserMessage(
                     message = message,
@@ -498,6 +529,7 @@ private fun MessageList(
                     state = state,
                     callbacks = messageCallbacks,
                 )
+            }
             }
         }
         item(key = "tail") {
@@ -765,7 +797,11 @@ private fun ChatComposer(
             .imePadding()
             .padding(horizontal = Space.lg, vertical = Space.sm),
     ) {
-        if (state.attachedFiles.isNotEmpty()) {
+        AnimatedVisibility(
+            visible = state.attachedFiles.isNotEmpty(),
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -779,18 +815,30 @@ private fun ChatComposer(
             }
         }
         val mention = SkillMentions.query(state.input)
-        if (mention != null) {
-            val needle = mention.lowercase()
-            val skills = state.skills
+        val needle = mention?.lowercase()
+        val mentionSkills = if (needle == null) {
+            emptyList()
+        } else {
+            state.skills
                 .filter { needle.isEmpty() || it.name.lowercase().contains(needle) || it.id.contains(needle) }
                 .take(5)
-            val agents = state.agents
+        }
+        val mentionAgents = if (needle == null) {
+            emptyList()
+        } else {
+            state.agents
                 .filter { needle.isEmpty() || it.name.lowercase().contains(needle) }
                 .take(5)
-            if (skills.isNotEmpty() || agents.isNotEmpty()) {
+        }
+        AnimatedVisibility(
+            visible = mentionSkills.isNotEmpty() || mentionAgents.isNotEmpty(),
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Column {
                 MentionPanel(
-                    skills = skills,
-                    agents = agents,
+                    skills = mentionSkills,
+                    agents = mentionAgents,
                     onPick = callbacks.onInsertMention,
                 )
                 Spacer(Modifier.height(Space.sm))
@@ -915,17 +963,26 @@ private fun ComposerAction(state: ChatUiState, onSend: () -> Unit, onStop: () ->
             .clickable(enabled = enabled) { if (streaming) onStop() else onSend() },
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = if (streaming) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
-            contentDescription = stringResource(
-                if (streaming) R.string.chat_composer_stop else R.string.chat_composer_send,
-            ),
-            tint = when {
-                streaming -> palette.textPrimary
-                enabled -> palette.onAccent
-                else -> palette.textMuted
+        AnimatedContent(
+            targetState = streaming,
+            transitionSpec = {
+                (fadeIn() + scaleIn(initialScale = 0.5f)) togetherWith
+                    (fadeOut() + scaleOut(targetScale = 0.5f))
             },
-            modifier = Modifier.size(if (streaming) 14.dp else Size.icon),
-        )
+            label = "composerAction",
+        ) { isStreaming ->
+            Icon(
+                imageVector = if (isStreaming) Icons.Rounded.Stop else Icons.Rounded.ArrowUpward,
+                contentDescription = stringResource(
+                    if (isStreaming) R.string.chat_composer_stop else R.string.chat_composer_send,
+                ),
+                tint = when {
+                    isStreaming -> palette.textPrimary
+                    enabled -> palette.onAccent
+                    else -> palette.textMuted
+                },
+                modifier = Modifier.size(if (isStreaming) 14.dp else Size.icon),
+            )
+        }
     }
 }

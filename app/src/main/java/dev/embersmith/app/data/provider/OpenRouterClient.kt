@@ -4,6 +4,7 @@ import dev.embersmith.app.data.keys.StoredCredential
 import dev.embersmith.app.data.model.ChatRequest
 import dev.embersmith.app.data.model.ModelCatalog
 import dev.embersmith.app.data.model.ProviderId
+import dev.embersmith.app.data.model.ProviderTier
 import dev.embersmith.app.data.model.TokenUsage
 import dev.embersmith.app.data.net.Http
 import dev.embersmith.app.data.net.JSON_MEDIA
@@ -17,6 +18,7 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.addJsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -96,6 +98,18 @@ internal object OpenRouterCodec {
         val output = (usage["completion_tokens"] as? JsonPrimitive)?.intOrNull
         return if (input == null && output == null) null else TokenUsage(input, output)
     }
+
+    /** `/key` reports whether this key is on the free tier; null when the shape is unknown. */
+    fun freeTier(json: String): Boolean? {
+        val root = runCatching { Http.json.parseToJsonElement(json).jsonObject }.getOrNull()
+            ?: return null
+        val data = root["data"] as? JsonObject ?: root
+        return (data["is_free_tier"] as? JsonPrimitive)?.booleanOrNull
+    }
+
+    /** Free-tier keys can only reach the `:free` variants of the catalog. */
+    fun freeModelIds(ids: List<String>): List<String> =
+        ids.filter { it.endsWith(":free", ignoreCase = true) }
 
     fun modelIds(json: String): List<String> {
         val root = runCatching { Http.json.parseToJsonElement(json).jsonObject }.getOrNull()
@@ -185,6 +199,20 @@ class OpenRouterClient(private val http: ProviderHttp = ProviderHttp()) : LlmCli
                 .build(),
         )
     }
+
+    override suspend fun accountTier(credential: StoredCredential): ProviderTier? = runCatching {
+        val request = Request.Builder()
+            .url("$BASE/key")
+            .header("Authorization", "Bearer ${credential.key}")
+            .header("User-Agent", USER_AGENT)
+            .header("HTTP-Referer", SITE_URL)
+            .header("X-Title", APP_TITLE)
+            .get()
+            .build()
+        OpenRouterCodec.freeTier(http.body(request))?.let { free ->
+            if (free) ProviderTier.Free else ProviderTier.Paid
+        }
+    }.getOrNull()
 
     override suspend fun listModels(credential: StoredCredential): List<String> {
         val request = Request.Builder()

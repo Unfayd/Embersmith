@@ -43,8 +43,10 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import dev.embersmith.app.R
+import dev.embersmith.app.data.model.ModelBrand
 import dev.embersmith.app.data.model.ProviderId
 import dev.embersmith.app.data.settings.ProviderState
+import dev.embersmith.app.ui.chat.BrandIcon
 import dev.embersmith.app.ui.theme.EmbersmithText
 import dev.embersmith.app.ui.theme.Radius
 import dev.embersmith.app.ui.theme.Space
@@ -121,6 +123,7 @@ fun AddKeySheet(
                     provider = state.provider,
                     selected = state.provider == provider,
                     configured = state.configured,
+                    freeTier = state.freeTier == true,
                     onSelect = {
                         provider = state.provider
                         key = ""
@@ -248,6 +251,7 @@ private fun ProviderOptionRow(
     provider: ProviderId,
     selected: Boolean,
     configured: Boolean,
+    freeTier: Boolean,
     onSelect: () -> Unit,
 ) {
     val palette = embersmith
@@ -267,8 +271,13 @@ private fun ProviderOptionRow(
             ),
         )
         Spacer(Modifier.width(Space.sm))
+        BrandIcon(
+            brand = ModelBrand.forProvider(provider),
+            size = 16.dp,
+            modifier = Modifier.padding(end = Space.sm),
+        )
         Text(
-            text = provider.label,
+            text = provider.label + if (freeTier) " · free" else "",
             style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
             color = palette.textPrimary,
         )
