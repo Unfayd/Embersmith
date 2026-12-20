@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.3.2 — unreleased
+## 0.3.2 — released
 
 No action limits, any file type, a richer tool protocol, and a smarter model picker.
 
